@@ -8,7 +8,7 @@ import { setupColorWheel } from './colorwheel.js';
 
 // If the page and this script ever come from different versions (an interrupted update), clear the
 // saved copies and reload once so the app repairs itself. Books and colors are not touched.
-const APP_VERSION = '7';
+const APP_VERSION = '8';
 (function selfHeal() {
   const pageVersion = document.querySelector('meta[name="cb-version"]')?.content;
   if (pageVersion === APP_VERSION) return;
@@ -31,7 +31,7 @@ const SWIPE_FRACTION = 0.22;     // drag this far (of the width) to turn the pag
 const SWIPE_VELOCITY = 0.45;     // or flick faster than this (px per ms)
 const SWIPE_START = 48;          // CSS px a finger must travel sideways before the page starts to move.
                                  // Smaller wobbles (every toddler tap has some) never move the page.
-// The color sets shown by the tabs next to the size slider. The last tab holds patterns for the Fill tool.
+// The color sets shown by the tabs next to the size slider. The last tab holds patterns for Fill and most brushes.
 const COLOR_SETS = [
   {
     id: 'bright', label: 'Bright colors', tab: 'conic-gradient(#e53935, #fdd835, #43a047, #1e88e5, #8e24aa, #e53935)',
@@ -86,7 +86,7 @@ const S = {
   tool: 'fill',
   color: '#e53935',      // the color in use, as #rrggbb
   fromWheel: false,      // true when it came from the color wheel or the eyedropper, not a palette swatch
-  pattern: null,         // a pattern id while a pattern is chosen for Fill, otherwise null (solid color)
+  pattern: null,         // a pattern id while a pattern is chosen (Fill and most brushes), otherwise null (solid color)
   palTab: 0,             // which color set is showing
   sizeT: 0.5,            // the size slider, 0 (smallest) to 1 (biggest). Each tool maps it to its own range.
   brush: 'brush',        // the brush the Brushes button is set to
@@ -549,6 +549,7 @@ function beginStroke(e) {
     p, slide, rect, k, spec, width, half: Brush.reach(spec, width), shape: S.stampShape,
     color: spec.kind === 'erase' ? '#000000' : currentColor(),
     last: null, mid: null, box: null, points: 0, mask: null, before: null, ctx: null, timer: 0,
+    pattern: null,
   };
 
   if (spec.kind === 'paint') {
@@ -558,6 +559,8 @@ function beginStroke(e) {
     slide.paper.insertBefore(wet, p.line);
     st.ctx = wet.getContext('2d');
     if (S.stayInLines) st.mask = makeRegionMask(p, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k, k);
+    // With a pattern chosen, brushes paint the pattern instead of the plain color.
+    if (S.pattern && Brush.takesPattern(spec)) st.pattern = st.ctx.createPattern(makeTile(S.pattern, S.color), 'repeat');
   } else {
     st.before = newCanvas(p.w, p.h);
     st.before.getContext('2d').drawImage(p.paint, 0, 0);
@@ -578,7 +581,7 @@ function holdTick(st) {
   if (G.stroke !== st || !st.last) return;
   const [x, y] = st.last;
   Brush.hold(st, x, y);
-  if (st.mask) applyMask(st, x - st.half, y - st.half, x + st.half, y + st.half);
+  afterPaint(st, x - st.half, y - st.half, x + st.half, y + st.half);
 }
 
 function growBox(st, x0, y0, x1, y1) {
@@ -599,7 +602,7 @@ function addPoint(clientX, clientY) {
     st.last = [x, y];
     st.mid = [x, y];
     growBox(st, x - half, y - half, x + half, y + half);
-    if (st.mask) applyMask(st, x - half, y - half, x + half, y + half);
+    afterPaint(st, x - half, y - half, x + half, y + half);
     return;
   }
   const [lx, ly] = st.last;
@@ -611,9 +614,30 @@ function addPoint(clientX, clientY) {
   const x1 = Math.max(st.mid[0], lx, mx) + half;
   const y1 = Math.max(st.mid[1], ly, my) + half;
   growBox(st, x0, y0, x1, y1);
-  if (st.mask) applyMask(st, x0, y0, x1, y1);
+  afterPaint(st, x0, y0, x1, y1);
   st.last = [x, y];
   st.mid = [mx, my];
+}
+
+// Runs after each new bit of a stroke: swaps the color for the pattern, then trims to the shape.
+function afterPaint(st, x0, y0, x1, y1) {
+  if (st.pattern) applyPattern(st, x0, y0, x1, y1);
+  if (st.mask) applyMask(st, x0, y0, x1, y1);
+}
+
+// Repaint what was just drawn with the pattern, keeping its shape and see-through edges.
+// Pattern tiles are fully opaque, so doing this twice over the same spot changes nothing.
+// The pattern is anchored to the page, so it lines up with pattern fills and other strokes.
+function applyPattern(st, x0, y0, x1, y1) {
+  const ctx = st.ctx;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(Math.floor(x0), Math.floor(y0), Math.ceil(x1 - x0) + 1, Math.ceil(y1 - y0) + 1);
+  ctx.clip();
+  ctx.globalCompositeOperation = 'source-in';
+  ctx.fillStyle = st.pattern;
+  ctx.fillRect(Math.floor(x0), Math.floor(y0), Math.ceil(x1 - x0) + 1, Math.ceil(y1 - y0) + 1);
+  ctx.restore();
 }
 
 // "Stay inside the lines" mode: erase whatever was just painted outside the shape.
@@ -647,6 +671,7 @@ function endStroke() {
   Brush.finish(st);
   const r = strokeRect(st);
   if (st.spec.kind === 'paint') {
+    if (st.box) afterPaint(st, r.x, r.y, r.x + r.w, r.y + r.h); // covers the roller's tap dab from finish()
     pushUndo(p, r.x, r.y, r.w, r.h);
     const pc = p.paint.getContext('2d');
     pc.save();
@@ -928,6 +953,7 @@ function updateSizePreview() {
   const prev = $('sizePreview');
   prev.style.width = prev.style.height = `${d.toFixed(1)}px`;
   prev.style.background = S.tool === 'eraser' ? '#ffffff' : S.color;
+  prev.style.backgroundImage = S.pattern && S.tool !== 'eraser' && (S.tool === 'fill' || Brush.takesPattern(TOOLS[S.tool])) ? `url(${tileUrl(S.pattern, S.color)})` : '';
 }
 
 // --- palette tabs and swatches

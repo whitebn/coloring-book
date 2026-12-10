@@ -38,6 +38,9 @@ export const BRUSHES = ['brush', 'marker', 'pencil', 'paintbrush', 'crayon', 'sp
 /** The shapes shown on the stamp shelf: [id, label]. */
 export const STAMP_SHAPES = [['star', 'Star'], ['heart', 'Heart'], ['flower', 'Flower'], ['smiley', 'Smiley'], ['paw', 'Paw'], ['cloud', 'Cloud']];
 
+/** True for brushes that paint the chosen pattern. Glitter, sparkle and stamps keep their own look. */
+export const takesPattern = (spec) => spec?.kind === 'paint' && !['glitter', 'sparkle', 'stamp'].includes(spec.id);
+
 /** The brush size in CSS px for a slider position t between 0 and 1. */
 export function sizeFor(spec, t) {
   const [small, , big] = spec.sizes;
